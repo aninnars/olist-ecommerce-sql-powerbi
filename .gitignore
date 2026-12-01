@@ -1,0 +1,21 @@
+# Sistem Operasi
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor & IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# File Sementara & Log
+*.log
+*.tmp
+*.bak
+~$*
+
+# Environment & Kredensial Lokal
+.env
+.env.local
+pgpass.conf
