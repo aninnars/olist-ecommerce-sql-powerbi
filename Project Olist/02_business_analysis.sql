@@ -78,3 +78,100 @@ GROUP BY kategori_produk
 HAVING COUNT(*) >= 100
 ORDER BY rasio_ongkir_persen DESC
 LIMIT 10;
+
+-- BAGIAN B --
+-- Masalah 4A: Tingkat Pembatalan & Potensi Omzet yang Hilang 
+----- Bagian B: Menjawab Masalah 4 & 5 -----
+
+-- Masalah 4A: Ringkasan Status Order & Potensi Omzet Hilang
+WITH pembayaran_per_order AS (
+    SELECT
+        order_id,
+        SUM(payment_value) AS total_bayar
+    FROM olist_order_payments_dataset
+    GROUP BY order_id
+)
+SELECT
+    CASE
+        WHEN o.order_status = 'delivered' THEN 'Berhasil Terkirim'
+        WHEN o.order_status IN ('canceled', 'unavailable') THEN 'Gagal / Dibatalkan'
+        ELSE 'Masih Dalam Proses'
+    END AS kategori_status,
+    COUNT(*) AS jumlah_order,
+    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 2) AS persentase_order,
+    ROUND(COALESCE(SUM(p.total_bayar), 0), 2) AS total_nilai_transaksi
+FROM olist_orders_dataset AS o
+LEFT JOIN pembayaran_per_order AS p
+    ON o.order_id = p.order_id
+GROUP BY kategori_status
+ORDER BY jumlah_order DESC;
+
+-- Masalah 4B: Bottleneck Proses — Macetnya di Penjual atau di Kurir?
+-- Masalah 4B: Perbandingan Durasi Proses Penjual vs Kurir (Tepat Waktu vs Terlambat)
+WITH durasi_proses AS (
+    SELECT
+        order_id,
+        CASE
+            WHEN order_delivered_customer_date::date > order_estimated_delivery_date::date
+            THEN 'Terlambat'
+            ELSE 'Tepat Waktu'
+        END AS ketepatan_kirim,
+        EXTRACT(EPOCH FROM (order_delivered_carrier_date - order_approved_at)) / 86400.0 AS hari_proses_penjual,
+        EXTRACT(EPOCH FROM (order_delivered_customer_date - order_delivered_carrier_date)) / 86400.0 AS hari_kirim_kurir,
+        EXTRACT(EPOCH FROM (order_delivered_customer_date - order_purchase_timestamp)) / 86400.0 AS total_hari_sampai
+    FROM olist_orders_dataset
+    WHERE order_status = 'delivered'
+      AND order_approved_at IS NOT NULL
+      AND order_delivered_carrier_date IS NOT NULL
+      AND order_delivered_customer_date IS NOT NULL
+      AND order_estimated_delivery_date IS NOT NULL
+      AND order_approved_at >= order_purchase_timestamp
+      AND order_delivered_carrier_date >= order_approved_at
+      AND order_delivered_customer_date >= order_delivered_carrier_date
+)
+SELECT
+    ketepatan_kirim,
+    COUNT(*) AS jumlah_order,
+    ROUND(AVG(hari_proses_penjual)::numeric, 2) AS rata_hari_penjual,
+    ROUND(AVG(hari_kirim_kurir)::numeric, 2) AS rata_hari_kurir,
+    ROUND(AVG(total_hari_sampai)::numeric, 2) AS rata_total_hari
+FROM durasi_proses
+GROUP BY ketepatan_kirim;
+
+-- Masalah 5A: Metode Pembayaran yang Paling Mendominasi
+-- Masalah 5A: Dominasi Metode Pembayaran (Order Berhasil Terkirim)
+SELECT
+    p.payment_type AS metode_bayar,
+    COUNT(DISTINCT p.order_id) AS jumlah_order,
+    ROUND(SUM(p.payment_value), 2) AS total_nilai_bayar,
+    ROUND(SUM(p.payment_value) * 100.0 / SUM(SUM(p.payment_value)) OVER(), 2) AS persentase_nilai,
+    ROUND(AVG(p.payment_value), 2) AS rata_per_pembayaran
+FROM olist_order_payments_dataset AS p
+INNER JOIN olist_orders_dataset AS o
+    ON p.order_id = o.order_id
+WHERE o.order_status = 'delivered'
+GROUP BY p.payment_type
+ORDER BY total_nilai_bayar DESC;
+
+-- Masalah 5B: Pengaruh Cicilan terhadap Rata-Rata Nilai Belanja
+-- Masalah 5B: Pola Cicilan Kartu Kredit vs Rata-Rata Nilai Belanja
+SELECT
+    CASE
+        WHEN p.payment_installments = 1 THEN '1x (Bayar Lunas)'
+        WHEN p.payment_installments BETWEEN 2 AND 3 THEN '2-3x Cicilan'
+        WHEN p.payment_installments BETWEEN 4 AND 6 THEN '4-6x Cicilan'
+        WHEN p.payment_installments BETWEEN 7 AND 10 THEN '7-10x Cicilan'
+        ELSE '>10x Cicilan'
+    END AS kelompok_cicilan,
+    COUNT(*) AS jumlah_transaksi,
+    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 2) AS persentase_transaksi,
+    ROUND(AVG(p.payment_value), 2) AS rata_nilai_bayar,
+    ROUND(SUM(p.payment_value), 2) AS total_nilai_bayar
+FROM olist_order_payments_dataset AS p
+INNER JOIN olist_orders_dataset AS o
+    ON p.order_id = o.order_id
+WHERE o.order_status = 'delivered'
+  AND p.payment_type = 'credit_card'
+  AND p.payment_installments >= 1
+GROUP BY kelompok_cicilan
+ORDER BY MIN(p.payment_installments);
